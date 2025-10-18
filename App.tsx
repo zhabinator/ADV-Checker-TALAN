@@ -1,24 +1,67 @@
-
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { analyzeImageWithGemini } from './services/geminiService';
 import type { AnalysisResponse } from './types';
-import ImageUploader from './components/ImageUploader';
+import FileUploader from './components/FileUploader';
 import AnalysisResult from './components/AnalysisResult';
 import Loader from './components/Loader';
-import { LogoIcon, GithubIcon } from './components/Icons';
+import { LogoIcon, GithubIcon, InfoIcon } from './components/Icons';
+
+// pdfjs typings are not available, declare it globally
+declare const pdfjsLib: any;
 
 const App: React.FC = () => {
-  const [image, setImage] = useState<{ file: File; preview: string } | null>(null);
+  const [image, setImage] = useState<{ file: File; preview: string; fileType: string; } | null>(null);
   const [analysis, setAnalysis] = useState<AnalysisResponse | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleImageUpload = (file: File) => {
-    const preview = URL.createObjectURL(file);
-    setImage({ file, preview });
+  useEffect(() => {
+    // Setup pdf.js worker
+    pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js`;
+  }, []);
+
+  const convertPdfFirstPageToImage = async (file: File): Promise<string> => {
+    const uri = URL.createObjectURL(file);
+    const pdf = await pdfjsLib.getDocument(uri).promise;
+    const page = await pdf.getPage(1); // Get the first page
+    const viewport = page.getViewport({ scale: 1.5 });
+    
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d');
+    canvas.height = viewport.height;
+    canvas.width = viewport.width;
+
+    if (!context) {
+      throw new Error('Could not get canvas context');
+    }
+
+    await page.render({ canvasContext: context, viewport: viewport }).promise;
+    
+    return canvas.toDataURL('image/jpeg');
+  };
+
+  const handleFileChange = async (file: File) => {
     setAnalysis(null);
     setError(null);
+    setIsLoading(true);
+
+    try {
+      if (file.type === 'application/pdf') {
+        const preview = await convertPdfFirstPageToImage(file);
+        setImage({ file, preview, fileType: 'image/jpeg' });
+      } else {
+        const preview = URL.createObjectURL(file);
+        setImage({ file, preview, fileType: file.type });
+      }
+    } catch (err) {
+      console.error(err);
+      setError(err instanceof Error ? err.message : 'Не удалось обработать PDF файл.');
+      setImage(null);
+    } finally {
+      setIsLoading(false);
+    }
   };
+
 
   const handleAnalyze = useCallback(async () => {
     if (!image) return;
@@ -28,29 +71,25 @@ const App: React.FC = () => {
     setError(null);
 
     try {
-      const reader = new FileReader();
-      reader.readAsDataURL(image.file);
-      reader.onloadend = async () => {
-        const base64data = (reader.result as string).split(',')[1];
+        const base64data = image.preview.split(',')[1];
         if (base64data) {
-          const result = await analyzeImageWithGemini(base64data, image.file.type);
+          const result = await analyzeImageWithGemini(base64data, image.fileType);
           setAnalysis(result);
         } else {
           throw new Error('Не удалось прочитать файл изображения.');
         }
-        setIsLoading(false);
-      };
-      reader.onerror = () => {
-        throw new Error('Ошибка при чтении файла.');
-      };
     } catch (err) {
       console.error(err);
       setError(err instanceof Error ? err.message : 'Произошла неизвестная ошибка. Попробуйте снова.');
-      setIsLoading(false);
+    } finally {
+        setIsLoading(false);
     }
   }, [image]);
   
   const handleReset = () => {
+    if (image && image.preview.startsWith('blob:')) {
+      URL.revokeObjectURL(image.preview);
+    }
     setImage(null);
     setAnalysis(null);
     setError(null);
@@ -82,14 +121,14 @@ const App: React.FC = () => {
             Проверьте вашу рекламу на соответствие закону
           </h2>
           <p className="text-lg text-slate-600 max-w-3xl mx-auto">
-            Загрузите изображение, и наш AI-ассистент на базе Gemini проанализирует его на предмет потенциальных нарушений законодательства РФ о рекламе.
+            Загрузите изображение или PDF-файл, и наш AI-ассистент на базе Gemini проанализирует его на предмет потенциальных нарушений законодательства РФ о рекламе.
           </p>
         </div>
 
         <div className="bg-white p-6 md:p-8 rounded-2xl shadow-lg max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-8">
           <div className="flex flex-col">
-            <h3 className="text-xl font-bold text-slate-800 mb-4">1. Загрузите изображение</h3>
-            <ImageUploader onImageUpload={handleImageUpload} imagePreview={image?.preview} onReset={handleReset} />
+            <h3 className="text-xl font-bold text-slate-800 mb-4">1. Загрузите файл</h3>
+            <FileUploader onFileSelect={handleFileChange} filePreview={image?.preview} onReset={handleReset} />
              {image && (
               <button
                 onClick={handleAnalyze}
@@ -105,7 +144,7 @@ const App: React.FC = () => {
                     Анализ...
                   </>
                 ) : (
-                  'Проверить изображение'
+                  'Проверить файл'
                 )}
               </button>
             )}
@@ -119,18 +158,25 @@ const App: React.FC = () => {
               {analysis && <AnalysisResult result={analysis} />}
               {!isLoading && !error && !analysis && (
                 <div className="text-center text-slate-500">
-                  <p>Здесь появятся результаты анализа вашего рекламного изображения.</p>
+                  <p>Здесь появятся результаты анализа вашего рекламного материала.</p>
+                  <p className="text-xs mt-2">Для PDF-файлов анализируется только первая страница.</p>
                 </div>
               )}
             </div>
           </div>
         </div>
 
-        <footer className="text-center mt-12 text-sm text-slate-500">
+        <footer className="text-center mt-12 text-sm text-slate-500 space-y-4">
           <p>
             <strong>Дисклеймер:</strong> Этот инструмент использует AI и предназначен для предварительной оценки. 
             Результаты не являются юридической консультацией. Для получения точной правовой оценки обратитесь к юристу.
           </p>
+          <div className="flex items-center justify-center space-x-2">
+            <InfoIcon className="w-4 h-4" />
+            <span>
+              Использование этого инструмента регулируется стандартными квотами и ограничениями Gemini API.
+            </span>
+          </div>
         </footer>
       </main>
     </div>
